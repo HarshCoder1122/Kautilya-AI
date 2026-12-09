@@ -5,7 +5,7 @@ Kautilya is configured entirely through environment variables. Nothing secret li
 - **Backend:** copy [`backend/.env.example`](../backend/.env.example) to `backend/.env`. `config.py` loads it with `python-dotenv` at startup.
 - **Frontend:** copy [`frontend/.env.example`](../frontend/.env.example) to `frontend/.env`. `REACT_APP_*` values are baked in at build time; the others are read by `server.js` at runtime.
 
-Only three backend variables are required. Everything else turns on a feature, and a missing key disables that feature with a one-line note in the startup log instead of crashing.
+Only two backend variables and one chat-model key are required. Everything else turns on a feature, and a missing key disables that feature with a one-line note in the startup log instead of crashing.
 
 > [!WARNING]
 > Every `REACT_APP_*` variable ends up in the public JavaScript bundle. Never put a secret there.
@@ -17,35 +17,74 @@ Only three backend variables are required. Everything else turns on a feature, a
 | Variable | Description |
 |---|---|
 | `FLASK_SECRET_KEY` | Signs Flask sessions. Any long random string. |
-| `GOOGLE_VERTEX_CREDENTIALS_JSON` | Service-account JSON (one line) with the **Vertex AI User** role. Runs every chat tier. Leave empty locally to use `gcloud auth application-default login`. |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Firebase Admin service account, as JSON or a file path. Verifies ID tokens and connects Firestore. (`FIREBASE_SERVICE_ACCOUNT` is accepted as a legacy alias by the workers.) |
 
-### Vertex AI
+Plus **at least one chat-model key** from the next section. `GEMINI_API_KEY`, `GROQ_API_KEY` and `NVIDIA_API_KEY` are all free.
+
+## Chat model routing
+
+Every chat tier is served by `services/llm_providers.py`, which walks an ordered chain of providers and fails over on rate limits (429), bad keys, retired models, oversized requests and outages. A provider is enabled just by setting its key. Each one has its own free quota, so the more you set, the more free requests you get.
+
+| Provider | Variable | Free tier (Dec 2026) | Get a key |
+|---|---|---|---|
+| Google AI Studio | `GEMINI_API_KEY` (+ `_2`…`_5`) | Gemini Flash and Flash-Lite, per-model daily caps. The only free provider that reads images. | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| Groq | `GROQ_API_KEY` (+ `_BACKUP`, `_3`…`_5`) | 30 req/min, 1,000 req/day, **8K tokens/min** on gpt-oss | [console.groq.com/keys](https://console.groq.com/keys) |
+| NVIDIA NIM | `NVIDIA_API_KEY` (+ `_BACKUP`, `_3`…`_5`) | ~40 req/min on large open models (Kimi, GLM, DeepSeek) | [build.nvidia.com](https://build.nvidia.com) |
+| OpenRouter | `OPENROUTER_API_KEY` | `:free` models, 20 req/min, 50 req/day (1,000/day after a $10 top-up) | [openrouter.ai/keys](https://openrouter.ai/keys) |
+| Cerebras | `CEREBRAS_API_KEY` | $5 trial credit, then paid | [cloud.cerebras.ai](https://cloud.cerebras.ai) |
+| Any OpenAI-compatible server | `CUSTOM_LLM_BASE_URL`, `CUSTOM_LLM_API_KEY`, `CUSTOM_LLM_MODELS` | Whatever that server offers: Mistral, GitHub Models, Together, a local Ollama or LM Studio | |
+| Vertex AI (paid) | `GOOGLE_VERTEX_CREDENTIALS_JSON`, `VERTEX_PROJECT_ID`, `VERTEX_LOCATION` | None. When set, it is tried first for every tier. `DISABLE_VERTEX=1` turns it off without deleting the secrets. | |
+
+Default order per tier (providers without a key are skipped):
+
+| Tier | Chain | Why |
+|---|---|---|
+| `kautilya-coder` | Vertex → custom → NVIDIA → Gemini → OpenRouter → Groq → Cerebras | Coder's system prompt is ~11K tokens, more than Groq's free 8K tokens/min |
+| `kautilya-pro` | Vertex → custom → NVIDIA → Gemini → OpenRouter → Groq → Cerebras | Same, ~9K tokens |
+| `kautilya-daily` | Vertex → custom → Gemini → Groq → NVIDIA → OpenRouter → Cerebras | Gemini sees images; Groq is fastest for short chats |
+| `kautilya-fast` | Vertex → custom → Groq → Gemini → Cerebras → NVIDIA → OpenRouter | Lowest latency first |
+
+When a message has an image, models that can see it move to the front. Text-only models further down get a short note in place of the image.
+
+The router also:
+
+- **Reads each provider's live model list** (`GET /models`, cached 6 h). A retired or renamed model is skipped instead of failing, and `~fragment` preferences pick the newest matching model.
+- **Honours rate-limit cooldowns**: `Retry-After`, Groq's reset headers and Gemini's `retryDelay`. A daily-quota error benches that model for an hour. A bad key or billing error benches the whole provider for 30 minutes.
+- **Fits each request to the provider**: it skips a provider whose context or tokens-per-minute limit can't hold the prompt, and lowers `max_tokens` to what fits.
+- **Retries a 400 once without optional parameters** (reasoning and sampling flags that some models reject).
+
+Tuning (all optional):
 
 | Variable | Default | Description |
 |---|---|---|
-| `VERTEX_PROJECT_ID` | project of the service account | Override the Google Cloud project |
-| `VERTEX_LOCATION` | `global` | `global` is required for the Gemini 3.x family |
+| `LLM_CHAIN_CODER`, `LLM_CHAIN_PRO`, `LLM_CHAIN_DAILY`, `LLM_CHAIN_FAST` | see above | Provider order, e.g. `nvidia,gemini,openrouter` |
+| `<PROVIDER>_MODELS_<TIER>` | built in | Model preferences, comma-separated, e.g. `NVIDIA_MODELS_CODER=deepseek-ai/deepseek-v4-flash,~qwen3-coder`. A `~text` entry picks the newest live model whose id contains `text`. |
+| `CUSTOM_LLM_MODEL_<TIER>`, `CUSTOM_LLM_VISION`, `CUSTOM_LLM_CONTEXT`, `CUSTOM_LLM_MAX_OUTPUT` | | Per-tier models and limits for the custom server |
+| `VERTEX_MODEL_<TIER>` | `gemini-3.1-pro-preview` / `gemini-3.6-flash` / `gemini-3.5-flash-lite` | Vertex model per tier |
+| `GROQ_TPM_LIMIT` | `8000` | Groq tokens-per-minute assumed until the API reports the real value. `0` disables the check (paid plans). |
+| `LLM_MAX_MODELS_PER_PROVIDER` | `2` | How many models to try on each provider before moving on |
+| `LLM_MAX_ATTEMPTS` | `6` | Network attempts per request before giving up |
+| `LLM_DAILY_QUOTA_COOLDOWN`, `LLM_AUTH_COOLDOWN` | `3600`, `1800` | Seconds to bench a model after a daily-quota error, or a provider after an auth error |
+| `LLM_STREAM_READ_TIMEOUT` | `120` | Longest gap between streamed tokens before failing over |
+| `VOICE_LLM_GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model for the voice-agent pipeline |
 
-The model behind each tier is defined in `services/agent_loop_service.py`:
+Any `model` setting below (research, analytics) also accepts a tier (`kautilya-pro`) or a pinned `provider:model`, such as `groq:openai/gpt-oss-120b`.
 
-| Tier / API model | Primary | Fallback |
-|---|---|---|
-| `kautilya-daily` | Gemini 3.6 Flash | Gemini 2.5 Flash |
-| `kautilya-pro` | Gemini 3.1 Pro | Gemini 2.5 Pro |
-| `kautilya-coder` | Gemini 3.1 Pro | Gemini 2.5 Pro |
-| `kautilya-fast` | Gemini 3.5 Flash-Lite | Gemini 2.5 Flash-Lite |
+To check what's live, use `GET /api/health/llm` (enabled providers, the model each tier resolves to, active cooldowns), or from `backend/`:
 
-## Model providers
+```bash
+python -m services.llm_providers          # show the resolved chains
+python -m services.llm_providers --test   # send one prompt through every tier
+```
+
+## Other model settings
 
 | Variable | Used for |
 |---|---|
-| `GROQ_API_KEY` (+ `_BACKUP`, `_3`…`_5`) | Whisper speech-to-text, the voice-agent fallback LLM, Truth Lens cross-checks. Extra keys rotate on rate limits. |
+| `GROQ_API_KEY` | Also Whisper speech-to-text and the voice-agent LLM |
 | `NVIDIA_NIM_API_KEY`, `NVIDIA_NIM_BASE_URL`, `EMBED_MODEL` | Knowledge-base embeddings (default model `baai/bge-m3`) |
-| `NVIDIA_API_KEY` (+ `_BACKUP`, `_3`…`_5`) | NVIDIA NIM text models used by some legacy paths |
-| `GEMINI_API_KEY` | AI Studio key for vision, the vector store and Gemini Live voice |
+| `GEMINI_API_KEY` | Also the vector store and Gemini Live voice |
 | `GEMINI_LIVE_MODEL` | Realtime model for voice agents (default `gemini-3.1-flash-live-preview`) |
-| `OPENROUTER_API_KEY` | Last-resort fallback router |
 | `NIM_ANALYTICS_MODEL`, `NIM_ANALYTICS_FALLBACK_MODEL` | Post-call analysis models |
 | `RESEARCH_PLANNER_MODEL`, `RESEARCH_SYNTH_MODEL`, `RESEARCH_SYNTH_FALLBACK_MODEL`, `RESEARCH_SYNTH_RETRY_BACKOFF` | Deep Research planner and synthesiser overrides |
 | `RESEARCH_SECOND_PASS` | `1` (default) runs a second search round for better recall |

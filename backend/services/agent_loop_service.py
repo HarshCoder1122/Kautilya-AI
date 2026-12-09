@@ -64,29 +64,29 @@ MODEL_ALIASES = {
 # model swap here can no longer silently desync chat vs. the OpenAI-compatible
 # proxy vs. deep research.
 #
-# All chat/completion traffic runs on Google Vertex AI Gemini (NVIDIA NIM and
-# Groq text-completion were fully retired here — see services/llm_service.py
-# ::call_vertex_gemini). Coder/Pro get the most powerful model available
-# (gemini-3.1-pro-preview); Daily gets the newest well-behaved flash model.
-# ("gemini-3.7-flash" was tried and rejected: it ignores thinking_budget=0
-# and silently burns ~45 hidden reasoning tokens on every call, which can
-# starve short-budget answers — gemini-3.6-flash has no such bug.)
+# These are TIER ids, not provider model ids. services/llm_service.py::
+# call_vertex_gemini hands each tier to services/llm_providers.py, which
+# walks that tier's provider chain — Vertex AI when configured, then the
+# free tiers (Gemini API, Groq, NVIDIA NIM, OpenRouter, Cerebras, custom) —
+# and fails over on rate limits and outages. Which concrete model serves a
+# tier is configured there (or via env: LLM_CHAIN_<TIER>,
+# <PROVIDER>_MODELS_<TIER>), never here.
 _MODEL_LABELS = {
-    'coder': ('Kautilya Coder', 'gemini-3.1-pro-preview'),
-    'pro':   ('Kautilya Pro', 'gemini-3.1-pro-preview'),
-    'daily': ('Kautilya Daily', 'gemini-3.6-flash'),
+    'coder': ('Kautilya Coder', 'kautilya-coder'),
+    'pro':   ('Kautilya Pro', 'kautilya-pro'),
+    'daily': ('Kautilya Daily', 'kautilya-daily'),
 }
 DAILY_MODEL = _MODEL_LABELS['daily'][1]
 # Kautilya Fast tier (latency-sensitive: voice agents, quick utility calls).
-FAST_MODEL = 'gemini-3.5-flash-lite'
-# Stable GA fallbacks if a preview model 404s / degrades / gets retired —
-# mirrors the old NVIDIA multi-key retry's resilience, one rung simpler
-# since there's a single provider now.
+FAST_MODEL = 'kautilya-fast'
+# Fallback = one tier down. The router already fails over across providers
+# within a tier; these only fire when that whole tier is exhausted, and a
+# lighter tier has smaller prompts/limits that may still fit free quotas.
 _FALLBACK_MODEL = {
-    'coder': 'gemini-2.5-pro',
-    'pro': 'gemini-2.5-pro',
-    'daily': 'gemini-2.5-flash',
-    'fast': 'gemini-2.5-flash-lite',
+    'coder': 'kautilya-pro',
+    'pro': 'kautilya-daily',
+    'daily': 'kautilya-fast',
+    'fast': 'kautilya-fast',
 }
 
 

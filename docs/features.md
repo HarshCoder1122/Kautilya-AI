@@ -57,7 +57,7 @@ Sessions are per user, capped by `BROWSER_MAX_SESSIONS` and closed after `BROWSE
 
 ## Deep Research
 
-Deep Research plans search queries, searches SerpAPI and Tavily in parallel, fetches and reads the sources (respecting per-domain limits), runs follow-up rounds, and synthesises a long report with numbered citations. The report opens in the canvas. Every limit is tunable through the `RESEARCH_*` variables in [configuration.md](configuration.md#model-providers).
+Deep Research plans search queries, searches SerpAPI and Tavily in parallel, fetches and reads the sources (respecting per-domain limits), runs follow-up rounds, and synthesises a long report with numbered citations. The report opens in the canvas. Every limit is tunable through the `RESEARCH_*` variables in [configuration.md](configuration.md#other-model-settings).
 
 ## Dashboard
 

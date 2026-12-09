@@ -75,9 +75,9 @@ SYNTH_RETRY_BACKOFF = float(os.getenv("RESEARCH_SYNTH_RETRY_BACKOFF", "2.0"))  #
 # Second search pass (gap-fill round) — on by default; can be disabled via env.
 SEARCH_ROUNDS_ENABLED = os.getenv("RESEARCH_SECOND_PASS", "1") not in ("0", "false", "False")
 
-# Synthesis runs on the same model the Pro chat tier uses (Gemini 3.1 Pro
-# Preview as of this writing) — strong long-form report writing, routed
-# through call_vertex_gemini (Google Vertex AI). Default is pulled from
+# Synthesis runs on the same tier the Pro chat uses — strong long-form report
+# writing, routed through call_vertex_gemini (the multi-provider router in
+# services/llm_providers.py). Default is pulled from
 # agent_loop_service._MODEL_LABELS (the single source of truth for tier ->
 # model id) instead of a hardcoded copy, so a model swap there doesn't
 # silently leave research on a retired model. RESEARCH_SYNTH_MODEL env var
@@ -85,7 +85,7 @@ SEARCH_ROUNDS_ENABLED = os.getenv("RESEARCH_SECOND_PASS", "1") not in ("0", "fal
 from services.agent_loop_service import _MODEL_LABELS as _KAUTILYA_TIER_MODELS, FAST_MODEL as _KAUTILYA_FAST_MODEL
 SYNTH_MODEL = os.getenv("RESEARCH_SYNTH_MODEL", _KAUTILYA_TIER_MODELS['pro'][1])
 # When the primary Pro model is saturated, synthesis falls back to the Daily
-# tier's Gemini model — still a strong long-form writer; far better than
+# tier — still a strong long-form writer; far better than
 # dropping straight to the fast/lite fallback. Default tracks the Daily
 # tier's model; override/disable via env.
 SYNTH_FALLBACK_MODEL = os.getenv("RESEARCH_SYNTH_FALLBACK_MODEL", _KAUTILYA_TIER_MODELS['daily'][1])

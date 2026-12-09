@@ -1,8 +1,10 @@
 """
 Kautilya AI — LLM Service
-Unified LLM call interface: Google Vertex AI (Gemini) for chat/completion,
-plus OpenRouter as a standalone opt-in provider. NVIDIA NIM and Groq
-text-completion were fully retired — see call_vertex_gemini().
+Unified LLM call interface. call_vertex_gemini() is the single entry point
+for chat/completion; it routes each call across whichever providers are
+configured (Vertex AI, the free Gemini API, Groq, NVIDIA NIM, OpenRouter,
+Cerebras, or any OpenAI-compatible server) via services/llm_providers.py,
+failing over on rate limits and outages.
 """
 import os
 import json
@@ -91,7 +93,7 @@ def build_capacity_event(is_pro=False):
 
 
 # ==========================================
-# Google Vertex AI (Gemini) — primary chat/completion provider
+# Google Gemini (Vertex AI or the Gemini API) — google-genai transport
 # ==========================================
 _vertex_client = None
 _vertex_client_lock = threading.Lock()
@@ -280,159 +282,360 @@ def _gemini_function_call_to_delta(fc, index):
     }]
 
 
+_genai_key_clients = {}
+_genai_key_clients_lock = threading.Lock()
+
+
+def _genai_client_for(provider, key):
+    """Vertex → the service-account client; Gemini API → one client per AI
+    Studio key (same SDK, same request shape, just API-key auth)."""
+    if provider == "vertex":
+        return _get_vertex_client()
+    with _genai_key_clients_lock:
+        c = _genai_key_clients.get(key)
+        if c is None:
+            from google import genai
+            c = genai.Client(api_key=key)
+            _genai_key_clients[key] = c
+        return c
+
+
+def _genai_config(system_instruction, *, temperature, max_tokens, top_p, max_thinking,
+                  show_thinking, reasoning_budget, tools, json_mode, read_timeout, with_thinking=True):
+    from google.genai import types
+    cfg_kwargs = {"temperature": temperature, "max_output_tokens": max_tokens, "top_p": top_p}
+    if system_instruction:
+        cfg_kwargs["system_instruction"] = system_instruction
+    if with_thinking:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+            include_thoughts=bool(show_thinking),
+            thinking_budget=(reasoning_budget or 8192) if max_thinking else 0,
+        )
+    gemini_tools = _tools_to_gemini(tools)
+    if gemini_tools:
+        cfg_kwargs["tools"] = gemini_tools
+    if json_mode:
+        cfg_kwargs["response_mime_type"] = "application/json"
+    if read_timeout:
+        # Bounds the actual HTTP socket read, not just the asyncio-level
+        # await. Callers on a tight shutdown deadline (e.g. LiveKit's
+        # post-call analysis, which SIGKILLs the whole worker if a blocking
+        # thread outlives the room-teardown window) need the request itself
+        # to die on time.
+        cfg_kwargs["http_options"] = types.HttpOptions(timeout=int(read_timeout * 1000))
+    return types.GenerateContentConfig(**cfg_kwargs)
+
+
+def _genai_error(e):
+    """google-genai exception → llm_providers.ProviderError."""
+    from services.llm_providers import ProviderError, _classify
+    code = getattr(e, "code", None)
+    body = str(e)
+    err = ProviderError(_classify(code if isinstance(code, int) else None, body), body[:400],
+                        code if isinstance(code, int) else None)
+    err.headers, err.body = {}, body
+    return err
+
+
+def _genai_stream(client, model, contents, config, show_thinking):
+    """Gemini stream → app events. The HTTP request starts on the first
+    next(); API errors surface as ProviderError."""
+    def gen():
+        thinking_active = False
+        finish_reason = None
+        tc_index = 0
+        try:
+            for chunk in client.models.generate_content_stream(model=model, contents=contents, config=config):
+                cands = getattr(chunk, "candidates", None)
+                if not cands:
+                    continue
+                cand = cands[0]
+                fr = getattr(cand, "finish_reason", None)
+                if fr:
+                    finish_reason = str(fr)
+                content_obj = cand.content
+                if not content_obj or not content_obj.parts:
+                    continue
+                for part in content_obj.parts:
+                    fc = getattr(part, "function_call", None)
+                    if fc and getattr(fc, "name", None):
+                        delta = _gemini_function_call_to_delta(fc, tc_index)
+                        tc_index += 1
+                        yield {"tool_calls": delta}
+                        continue
+                    text = getattr(part, "text", None)
+                    if not text:
+                        continue
+                    if getattr(part, "thought", False):
+                        if show_thinking:
+                            thinking_active = True
+                            yield {"thinking": text}
+                    else:
+                        if thinking_active:
+                            yield {"thinking_done": True}
+                            thinking_active = False
+                        yield {"chunk": text}
+        except Exception as e:
+            if getattr(e, "code", None) is not None:
+                raise _genai_error(e)
+            raise
+        if thinking_active:
+            yield {"thinking_done": True}
+        if finish_reason and "MAX_TOKENS" in finish_reason.upper():
+            yield {"_finish_reason": "length"}
+    return gen()
+
+
+def _attempt_genai(cand, messages, stream, **kw):
+    """One Vertex / Gemini-API attempt. Retries once without a thinking
+    config if the model rejects it (some Pro models can't turn thinking off)."""
+    from services.llm_providers import ProviderError
+    client = _genai_client_for(cand["provider"], cand["key"])
+    if client is None:
+        raise ProviderError("auth", f"{cand['provider']} client unavailable")
+    system_instruction, contents = _messages_to_gemini(messages)
+    if not contents:
+        raise ProviderError("bad_request", "no message content")
+    for with_thinking in (True, False):
+        config = _genai_config(system_instruction, with_thinking=with_thinking, **kw)
+        try:
+            if stream:
+                it = _genai_stream(client, cand["model"], contents, config, kw["show_thinking"])
+                first = next(it)            # forces the request so errors surface here
+
+                def chained(first=first, it=it):
+                    yield first
+                    yield from it
+                return chained()
+            resp = client.models.generate_content(model=cand["model"], contents=contents, config=config)
+            return getattr(resp, "text", None) or ""
+        except StopIteration:
+            return iter(()) if stream else ""
+        except Exception as e:
+            perr = e if isinstance(e, ProviderError) else (
+                _genai_error(e) if getattr(e, "code", None) is not None else None)
+            if perr is None:
+                raise
+            msg = str(perr).lower()
+            if with_thinking and perr.kind == "bad_request" and ("thinking" in msg or "budget" in msg):
+                continue
+            raise perr
+
+
+def _attempt_openai(cand, messages, stream, *, temperature, max_tokens, top_p, max_thinking,
+                    show_thinking, reasoning_budget, reasoning_effort, tools, tool_choice,
+                    json_mode, read_timeout):
+    from services import llm_providers as lp
+    payload = lp.build_openai_payload(
+        cand, messages, temperature=temperature, top_p=top_p, max_tokens=max_tokens, tools=tools,
+        tool_choice=tool_choice, stream=stream, json_mode=json_mode, max_thinking=max_thinking,
+        show_thinking=show_thinking, reasoning_budget=reasoning_budget, reasoning_effort=reasoning_effort)
+    if stream:
+        # Read timeout is the max gap between SSE events, not the total.
+        timeout = (6, read_timeout or _envfloat("LLM_STREAM_READ_TIMEOUT", 120))
+        return lp.openai_stream(cand["provider"], cand["key"], payload, show_thinking, timeout)
+    timeout = (min(6, read_timeout) if read_timeout else 6, read_timeout or 120)
+    return lp.openai_complete(cand["provider"], cand["key"], payload, timeout)
+
+
+def _envfloat(name, default):
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _iter_candidates(model, messages, tools, max_tokens, deadline=None):
+    """Yield (candidate, fitted max_tokens) in order, skipping ones that are
+    cooling down or can't fit this request, up to LLM_MAX_ATTEMPTS real tries
+    and, when the caller set read_timeout, never past that total deadline."""
+    from services import llm_providers as lp
+    tier, cands = lp.plan_candidates(model, messages, tools)
+    if not cands:
+        print(f"[LLM Router] No provider configured for tier '{tier}' — set GEMINI_API_KEY, "
+              "GROQ_API_KEY, NVIDIA_API_KEY or OPENROUTER_API_KEY")
+        return
+    est_full = lp.estimate_tokens(messages, tools)
+    est_text = lp.estimate_tokens(messages, tools, with_images=False)
+    max_attempts = max(1, int(_envfloat("LLM_MAX_ATTEMPTS", 6)))
+    tried = 0
+    for cand in cands:
+        if tried >= max_attempts:
+            print(f"[LLM Router] {tier}: stopping after {tried} attempts")
+            return
+        if deadline is not None and deadline - time.time() < 1.5:
+            print(f"[LLM Router] {tier}: out of time after {tried} attempts")
+            return
+        if not lp.candidate_available(cand):
+            continue
+        fitted = lp.fit_max_tokens(cand, est_full if cand["vision"] else est_text, max_tokens)
+        if fitted is None:
+            print(f"[LLM Router] skip {cand['provider']}:{cand['model']} — request (~{est_text} tokens) "
+                  f"exceeds its free-tier window")
+            continue
+        tried += 1
+        yield cand, fitted
+
+
 def call_vertex_gemini(messages, temperature=0.7, max_tokens=16384, stream=True,
-                       model="gemini-3.1-pro-preview", tools=None, tool_choice=None,
+                       model="kautilya-pro", tools=None, tool_choice=None,
                        expose_thinking=True, max_thinking=False, top_p=0.9,
                        reasoning_budget=None, reasoning_effort=None, is_pro=None,
                        read_timeout=None, json_mode=False):
-    """Call Google Vertex AI (Gemini). Drop-in replacement for call_nvidia —
-    same streaming-dict-yield contract:
+    """THE chat/completion entry point for the whole app. (The name is
+    historical; it predates the multi-provider router and is kept so the
+    ~30 call sites don't churn.)
 
+    `model` is a tier ("kautilya-pro" / "pro"), a legacy Gemini id (mapped
+    to its tier), or "provider:model" to pin one. The call walks the tier's
+    provider chain (services/llm_providers.py) — Vertex if configured, then
+    the free tiers — failing over on 429s, auth/billing errors, missing
+    models and outages.
+
+    Streaming yields:
       • `{"thinking": "<token>"}`   — a delta of the model's reasoning trace.
       • `{"chunk": "<token>"}`      — a delta of the final answer.
       • `{"thinking_done": True}`   — emitted once reasoning ends.
-      • `{"tool_calls": [...]}`     — OpenAI-shaped tool-call deltas.
+      • `{"tool_calls": [...]}`     — one whole OpenAI-shaped tool call per event.
       • `{"_finish_reason": "length"}` — sentinel: truncated by max_tokens.
 
-    Non-streaming calls return a plain string (or None on failure/no client).
-    `reasoning_effort`/`is_pro` are accepted for interface parity with
-    call_nvidia but unused here (Vertex has no key-rotation or per-provider
-    effort string — thinking is controlled by max_thinking / reasoning_budget
-    alone). `read_timeout` (seconds) DOES bound the real HTTP request via
-    GenerateContentConfig.http_options — important for timing-critical
-    callers (e.g. LiveKit post-call analysis right before shutdown).
+    Returns None (streaming or not) only when every provider failed before
+    producing anything, so callers' "at capacity" paths still work. A stream
+    that dies after content has started simply ends. Non-streaming calls
+    return the answer text.
     """
-    if model_circuit_open(model):
-        print(f"[Vertex] Circuit OPEN for {model} — skipping")
+    from services import llm_providers as lp
+
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    if not messages:
         return None
 
-    client = _get_vertex_client()
-    if client is None:
-        return None
-
-    cache_key = _hash_payload(messages, model, temperature, max_tokens, tools, tool_choice, top_p, reasoning_budget, reasoning_effort, json_mode)
+    cache_key = _hash_payload(messages, model, temperature, max_tokens, tools, tool_choice, top_p,
+                              reasoning_budget, reasoning_effort, json_mode)
     cached_val = _get_from_cache(cache_key)
     if cached_val is not None:
         res_type, res_data = cached_val
-        if res_type == "stream":
-            if stream:
-                return generate_cached_stream(res_data, expose_thinking)
-        else:
-            if not stream:
-                return res_data
+        if res_type == "stream" and stream:
+            return generate_cached_stream(res_data, expose_thinking)
+        if res_type != "stream" and not stream:
+            return res_data
 
-    try:
-        from google.genai import types
-        system_instruction, contents = _messages_to_gemini(messages)
-        if not contents:
-            return None
+    show_thinking = bool(max_thinking and expose_thinking)
+    common = dict(temperature=temperature, top_p=top_p, max_thinking=max_thinking,
+                  show_thinking=show_thinking, reasoning_budget=reasoning_budget, tools=tools,
+                  json_mode=json_mode, read_timeout=read_timeout)
 
-        cfg_kwargs = {
-            "temperature": temperature,
-            "max_output_tokens": max_tokens,
-            "top_p": top_p,
-        }
-        if system_instruction:
-            cfg_kwargs["system_instruction"] = system_instruction
-        cfg_kwargs["thinking_config"] = types.ThinkingConfig(
-            include_thoughts=bool(max_thinking and expose_thinking),
-            thinking_budget=(reasoning_budget or 8192) if max_thinking else 0,
-        )
-        gemini_tools = _tools_to_gemini(tools)
-        if gemini_tools:
-            cfg_kwargs["tools"] = gemini_tools
-        if json_mode:
-            cfg_kwargs["response_mime_type"] = "application/json"
-        if read_timeout:
-            # Bounds the actual HTTP socket read, not just the asyncio-level
-            # await. Callers on a tight shutdown deadline (e.g. LiveKit's
-            # post-call analysis, which SIGKILLs the whole worker if a
-            # blocking thread outlives the room-teardown window) need the
-            # underlying request itself to die on time — asyncio.wait_for()
-            # alone only abandons the await, it can't kill an OS thread stuck
-            # in a slow read.
-            cfg_kwargs["http_options"] = types.HttpOptions(timeout=int(read_timeout * 1000))
-        config = types.GenerateContentConfig(**cfg_kwargs)
-    except Exception as e:
-        print(f"[Vertex] Request build failed: {e}")
+    # read_timeout is a TOTAL budget across every failover attempt, not per
+    # attempt — timing-critical callers (LiveKit post-call analysis) rely on
+    # the whole call finishing inside it.
+    deadline = (time.time() + read_timeout) if read_timeout else None
+
+    def attempt(cand, fitted, as_stream):
+        kw = dict(common, max_tokens=fitted)
+        if deadline is not None:
+            kw["read_timeout"] = max(1.0, deadline - time.time())
+        if lp.provider_info(cand["provider"])["kind"] == "genai":
+            return _attempt_genai(cand, messages, as_stream, **kw)
+        return _attempt_openai(cand, messages, as_stream, reasoning_effort=reasoning_effort,
+                               tool_choice=tool_choice, **kw)
+
+    def label(cand):
+        return f"{cand['provider']}:{cand['model']}"
+
+    if not stream:
+        for cand, fitted in _iter_candidates(model, messages, tools, max_tokens, deadline):
+            t0 = time.time()
+            try:
+                text = attempt(cand, fitted, False)
+            except lp.ProviderError as e:
+                lp.note_failure(cand, e)
+                print(f"[LLM Router] {label(cand)} failed ({e.kind}): {str(e)[:200]}")
+                continue
+            except Exception as e:
+                record_model_result(label(cand), False, error=e)
+                print(f"[LLM Router] {label(cand)} error: {e}")
+                continue
+            if text:
+                lp.note_success(cand, (time.time() - t0) * 1000)
+                print(f"[LLM Router] {lp.tier_for_model(model)} → {label(cand)} "
+                      f"({round((time.time() - t0) * 1000)} ms)")
+                _save_to_cache(cache_key, "string", text)
+                return text
+            print(f"[LLM Router] {label(cand)} returned an empty answer — trying next")
         return None
 
-    _t0 = time.time()
-
-    if stream:
-        def generate():
-            thinking_active = False
-            collected_chunks = []
-            has_tool_calls = False
-            finish_reason = None
-            tc_index = 0
+    def chain():
+        for cand, fitted in _iter_candidates(model, messages, tools, max_tokens, deadline):
+            t0 = time.time()
             try:
-                resp_stream = client.models.generate_content_stream(
-                    model=model, contents=contents, config=config)
-                for chunk in resp_stream:
-                    cands = getattr(chunk, "candidates", None)
-                    if not cands:
-                        continue
-                    cand = cands[0]
-                    fr = getattr(cand, "finish_reason", None)
-                    if fr:
-                        finish_reason = str(fr)
-                    content_obj = cand.content
-                    if not content_obj or not content_obj.parts:
-                        continue
-                    for part in content_obj.parts:
-                        fc = getattr(part, "function_call", None)
-                        if fc and getattr(fc, "name", None):
-                            has_tool_calls = True
-                            delta = _gemini_function_call_to_delta(fc, tc_index)
-                            tc_index += 1
-                            collected_chunks.append({"tool_calls": delta})
-                            yield {"tool_calls": delta}
-                            continue
-                        text = getattr(part, "text", None)
-                        if not text:
-                            continue
-                        if getattr(part, "thought", False):
-                            if expose_thinking:
-                                thinking_active = True
-                                collected_chunks.append({"thinking": text})
-                                yield {"thinking": text}
-                        else:
-                            if thinking_active:
-                                collected_chunks.append({"thinking_done": True})
-                                yield {"thinking_done": True}
-                                thinking_active = False
-                            collected_chunks.append({"chunk": text})
-                            yield {"chunk": text}
-
-                if thinking_active:
-                    collected_chunks.append({"thinking_done": True})
-                    yield {"thinking_done": True}
-
-                record_model_result(model, True, latency_ms=(time.time() - _t0) * 1000)
-
-                truncated = bool(finish_reason and "MAX_TOKENS" in finish_reason.upper())
-                if truncated:
-                    yield {"_finish_reason": "length"}
-
-                if not has_tool_calls and collected_chunks and not truncated:
-                    _save_to_cache(cache_key, "stream", json.dumps(collected_chunks))
+                gen = attempt(cand, fitted, True)
+            except lp.ProviderError as e:
+                lp.note_failure(cand, e)
+                print(f"[LLM Router] {label(cand)} failed ({e.kind}): {str(e)[:200]}")
+                continue
             except Exception as e:
-                record_model_result(model, False, error=e)
-                print(f"[Vertex] Streaming exception ({model}): {e}")
-        return generate()
-    else:
-        try:
-            resp = client.models.generate_content(model=model, contents=contents, config=config)
-            record_model_result(model, True, latency_ms=(time.time() - _t0) * 1000)
-            text = getattr(resp, "text", None) or ""
-            if text:
-                _save_to_cache(cache_key, "string", text)
-            return text
-        except Exception as e:
-            record_model_result(model, False, error=e)
-            print(f"[Vertex] Exception ({model}): {e}")
-            return None
+                record_model_result(label(cand), False, error=e)
+                print(f"[LLM Router] {label(cand)} error: {e}")
+                continue
+
+            collected, content_seen, thinking_open = [], False, False
+            has_tool_calls = truncated = False
+            try:
+                for ev in gen:
+                    if "chunk" in ev or "tool_calls" in ev:
+                        if not content_seen:
+                            print(f"[LLM Router] {lp.tier_for_model(model)} → {label(cand)} "
+                                  f"(first token {round((time.time() - t0) * 1000)} ms)")
+                        content_seen = True
+                        has_tool_calls = has_tool_calls or "tool_calls" in ev
+                    if "thinking" in ev:
+                        thinking_open = True
+                    elif "thinking_done" in ev:
+                        thinking_open = False
+                    if ev.get("_finish_reason") == "length":
+                        truncated = True
+                    collected.append(ev)
+                    yield ev
+            except Exception as e:
+                err = e if isinstance(e, lp.ProviderError) else None
+                if err is not None:
+                    lp.note_failure(cand, err)
+                else:
+                    record_model_result(label(cand), False, error=e)
+                print(f"[LLM Router] {label(cand)} stream broke "
+                      f"{'mid-answer' if content_seen else 'before answering'}: {str(e)[:200]}")
+                if content_seen:
+                    return            # can't splice a second model into a half-written answer
+                if thinking_open:
+                    yield {"thinking_done": True}
+                continue
+
+            if not content_seen:
+                print(f"[LLM Router] {label(cand)} streamed no answer — trying next")
+                if thinking_open:
+                    yield {"thinking_done": True}
+                continue
+
+            lp.note_success(cand, (time.time() - t0) * 1000)
+            if not has_tool_calls and not truncated:
+                _save_to_cache(cache_key, "stream", json.dumps(collected))
+            return
+
+    # Prime: pull the first event now, so "every provider failed" comes back
+    # as None (callers' fallback / "at capacity" paths depend on that)
+    # instead of as an empty stream.
+    it = chain()
+    try:
+        first = next(it)
+    except StopIteration:
+        print(f"[LLM Router] All providers failed for {model}")
+        return None
+
+    def primed():
+        yield first
+        yield from it
+    return primed()
 
 
 def call_openrouter(messages, temperature=0.7, max_tokens=16384, stream=True, model="qwen/qwen3-coder:free"):

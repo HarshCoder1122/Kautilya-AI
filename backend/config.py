@@ -64,7 +64,7 @@ _NVIDIA_API_KEYS_RAW = [
 ]
 NVIDIA_API_KEYS = [k for k in _NVIDIA_API_KEYS_RAW if k]
 if not NVIDIA_API_KEY:
-    print("[CONFIG] WARNING: NVIDIA_API_KEY not set — Pro/Coder models will fall back to Groq Llama")
+    print("[CONFIG] Note: NVIDIA_API_KEY not set — NVIDIA NIM (free chat models + embeddings) disabled")
 
 # ============== TTS Provider Keys ==============
 REVEALIQ_HF_TOKEN = os.environ.get("REVEALIQ_HF_TOKEN", "")
@@ -78,9 +78,9 @@ if not REVEALIQ_HF_TOKEN:
 
 # Startup warnings for missing critical keys
 if not OPENROUTER_API_KEY:
-    print("[CONFIG] WARNING: OPENROUTER_API_KEY not set — OpenRouter fallback disabled")
+    print("[CONFIG] Note: OPENROUTER_API_KEY not set — OpenRouter free models disabled")
 if not GROQ_API_KEY:
-    print("[CONFIG] WARNING: GROQ_API_KEY not set — primary LLM disabled")
+    print("[CONFIG] Note: GROQ_API_KEY not set — Groq (fast free chat + Whisper STT) disabled")
 
 # ============== Groq Multi-Key Rotation ==============
 _groq_keys_raw = [
@@ -99,15 +99,15 @@ print(f"[CONFIG] Loaded {len(GROQ_API_KEYS)} Groq API key(s)")
 # SECURITY FIX: Removed hardcoded Gemini key — must be set in environment
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 if not GEMINI_API_KEY:
-    print("[CONFIG] WARNING: GEMINI_API_KEY not set — Gemini/VectorStore disabled")
+    print("[CONFIG] Note: GEMINI_API_KEY not set — free Gemini API (chat + vision) and VectorStore disabled")
 GEMINI_API_KEYS = [GEMINI_API_KEY] if GEMINI_API_KEY else []
 
-# ============== Vertex AI (Gemini) — primary chat/completion provider ==============
-# All Daily/Pro/Coder chat completions run through Vertex AI Gemini models
-# (services/llm_service.py::call_vertex_gemini). NVIDIA NIM and Groq are no
-# longer used for chat text generation — only for embeddings (NVIDIA NIM,
-# services/embedding_service.py) and speech-to-text (Groq Whisper,
-# routes/voice_routes.py), which are separate capabilities left untouched.
+# ============== Vertex AI (Gemini) — optional, paid ==============
+# Chat/completion is routed across every configured provider by
+# services/llm_providers.py (free tiers: GEMINI_API_KEY, GROQ_API_KEY,
+# NVIDIA_API_KEY, OPENROUTER_API_KEY, CEREBRAS_API_KEY, CUSTOM_LLM_BASE_URL).
+# Vertex is just the first link in that chain when VERTEX_PROJECT_ID is set;
+# leave it unset (or set DISABLE_VERTEX=1) to run entirely on free tiers.
 #
 # Credentials: prefer a full service-account JSON in GOOGLE_VERTEX_CREDENTIALS_JSON
 # (set as an HF Space "secret" so it never touches the git-tracked repo or the
@@ -134,9 +134,12 @@ if VERTEX_CREDENTIALS_JSON:
             VERTEX_PROJECT_ID = _json.loads(VERTEX_CREDENTIALS_JSON).get("project_id", "")
     except Exception as _e:
         print(f"[CONFIG] WARNING: failed to parse GOOGLE_VERTEX_CREDENTIALS_JSON: {_e}")
-if not VERTEX_CREDENTIALS:
-    print("[CONFIG] GOOGLE_VERTEX_CREDENTIALS_JSON not set — Vertex AI will fall back to "
-          "Application Default Credentials (fine for local dev, must be set in production)")
+if not VERTEX_PROJECT_ID:
+    print("[CONFIG] Vertex AI not configured — chat runs on the free-tier providers "
+          "(see services/llm_providers.py)")
+elif not VERTEX_CREDENTIALS:
+    print("[CONFIG] VERTEX_PROJECT_ID set without GOOGLE_VERTEX_CREDENTIALS_JSON — Vertex AI will use "
+          "Application Default Credentials")
 
 # ============== System Prompts ==============
 # Import advanced tier-based system prompts
