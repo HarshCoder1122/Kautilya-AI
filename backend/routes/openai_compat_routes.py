@@ -8,11 +8,10 @@ it were an OpenAI-compatible provider.
 Auth: `Authorization: Bearer kautilya-...` — the same API keys issued
 by /api/keys/create. The master KAUTILYA_API_KEY also works.
 
-Under the hood requests are forwarded to Google Vertex AI (Gemini) with the
-appropriate Kautilya model mapping and thinking-toggle logic — see
-_MODEL_LABELS in services/agent_loop_service.py for the live tier→model map.
-
-Requests may also pass the raw Gemini model id directly.
+Under the hood each Kautilya tier is routed across the configured LLM
+providers (Vertex AI if set, then free tiers: Gemini API, Groq, NVIDIA NIM,
+OpenRouter, Cerebras, custom) with automatic failover — see
+services/llm_providers.py for the live tier→provider→model chains.
 The `max_thinking` toggle can be requested via:
   - `extra_body.max_thinking: true`
   - top-level `reasoning_effort: "high"`
@@ -195,13 +194,13 @@ from services.agent_loop_service import (
     _FALLBACK_MODEL as _KAUTILYA_TIER_FALLBACKS,
 )
 KAUTILYA_MODEL_MAP = {
-    "kautilya-fast":    _KAUTILYA_FAST_MODEL,                 # Gemini Flash-Lite — sub-500ms TTFT
+    "kautilya-fast":    _KAUTILYA_FAST_MODEL,                 # lowest-latency chain (Groq first)
     "kautilya-coder":   _KAUTILYA_TIER_MODELS['coder'][1],
     "kautilya-pro":     _KAUTILYA_TIER_MODELS['pro'][1],
     "kautilya-daily":   _KAUTILYA_TIER_MODELS['daily'][1],
 }
-# Stable GA fallback per requested_model, used if the primary (often preview)
-# model errors — mirrors agent_loop_service's own resilience fallback.
+# One-tier-down fallback per requested_model, used only if every provider in
+# the primary tier's chain failed — mirrors agent_loop_service's fallback.
 _KAUTILYA_FALLBACK_MODEL = {
     "kautilya-fast":    _KAUTILYA_TIER_FALLBACKS['fast'],
     "kautilya-coder":   _KAUTILYA_TIER_FALLBACKS['coder'],
@@ -470,7 +469,7 @@ def chat_completions():
 
     print(f"[OpenAI Compat] {requested_model} → {upstream_model} | stream={stream} | uid={uid}")
 
-    # ---- Vertex AI (Gemini) path — every Kautilya tier now runs here ----
+    # ---- Multi-provider router path — every Kautilya tier runs here ----
     # Daily tier always answers at lowest effort so Cline/Cursor stay snappy;
     # thinking is opt-in via extra_body.max_thinking / reasoning_effort=high,
     # same toggle for every tier now (no more per-model-family branching —

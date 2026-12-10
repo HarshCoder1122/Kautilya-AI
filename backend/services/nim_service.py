@@ -2,17 +2,18 @@ import os
 import json
 import traceback
 
-# Post-call analytics model: Gemini Flash-Lite via Vertex AI. Called with
-# thinking OFF so it returns the final JSON fast instead of spending seconds
-# on a reasoning trace. A stable GA model is the fallback. Both overridable
-# via env.
-NIM_ANALYTICS_MODEL = os.environ.get("NIM_ANALYTICS_MODEL", "gemini-3.5-flash-lite")
-NIM_ANALYTICS_FALLBACK_MODEL = os.environ.get("NIM_ANALYTICS_FALLBACK_MODEL", "gemini-2.5-flash")
+# Post-call analytics model: the Kautilya Fast tier (whichever provider the
+# router picks — see services/llm_providers.py). Called with thinking OFF so
+# it returns the final JSON fast instead of spending seconds on a reasoning
+# trace; the Daily tier is the fallback. Both overridable via env (a tier, or
+# "provider:model" to pin one).
+NIM_ANALYTICS_MODEL = os.environ.get("NIM_ANALYTICS_MODEL", "kautilya-fast")
+NIM_ANALYTICS_FALLBACK_MODEL = os.environ.get("NIM_ANALYTICS_FALLBACK_MODEL", "kautilya-daily")
 
 
 def analyze_call_transcript(transcript: str) -> dict:
     """
-    Analyzes a call transcript using Gemini (via Vertex AI).
+    Analyzes a call transcript with the Kautilya Fast tier.
     Returns a structured dictionary with analytics.
     """
     from services.llm_service import call_vertex_gemini

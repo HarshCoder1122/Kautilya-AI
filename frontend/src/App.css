@@ -20,14 +20,15 @@
 }
 
 .chat-sidebar {
-  width: 280px;
-  min-width: 280px;
+  width: 272px;
+  min-width: 272px;
   border-right: 1px solid var(--k-border);
   background: var(--k-surface);
   display: flex;
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  transition: width 0.2s ease, min-width 0.2s ease;
 }
 
 .chat-main {
@@ -496,12 +497,13 @@
   }
 }
 
-/* Sidebar collapsed state */
-.chat-layout.sidebar-collapsed .chat-sidebar {
-  width: 0;
-  min-width: 0;
-  overflow: hidden;
-  border: none;
+/* Sidebar collapsed state: a slim icon rail on desktop. On phones the
+   sidebar is an overlay and always renders at full width. */
+@media (min-width: 769px) {
+  .chat-layout.sidebar-collapsed .chat-sidebar {
+    width: 56px;
+    min-width: 56px;
+  }
 }
 
 /* Animations */

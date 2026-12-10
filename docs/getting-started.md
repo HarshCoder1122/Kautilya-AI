@@ -11,10 +11,10 @@ This guide takes you from a fresh clone to a working Kautilya on `localhost`. Ex
 | Git | any | |
 | ffmpeg | optional | Needed by the voice agent worker for audio processing |
 
-You also need two cloud projects. Both have free tiers that are enough for development:
+You also need a Firebase project and at least one free AI API key:
 
-- **Firebase**, for sign-in (Google provider) and Firestore, where chats, agents, leads and settings live.
-- **Google Cloud with Vertex AI enabled**, which runs every chat model (Gemini). It can be the same Google Cloud project that backs Firebase.
+- **Firebase**, for sign-in (Google provider) and Firestore, where chats, agents, leads and settings live. The free tier is enough for development.
+- **At least one chat-model key.** Every one of these has a free tier, and Kautilya fails over between whichever you set, so setting two or three gives you more free requests.
 
 ## 2. Create the cloud credentials
 
@@ -29,13 +29,18 @@ You also need two cloud projects. Both have free tiers that are enough for devel
 > [!IMPORTANT]
 > The service-account JSON is a real secret. Keep it out of git; `.gitignore` already blocks common file names. The web config from step 4 is public by design.
 
-### Vertex AI
+### Chat-model keys (free)
 
-1. In [Google Cloud console](https://console.cloud.google.com), open the project and enable the **Vertex AI API**.
-2. **IAM & Admin → Service accounts** → create one with the **Vertex AI User** role → **Keys → Add key → JSON**.
-3. That JSON is your `GOOGLE_VERTEX_CREDENTIALS_JSON`. The project ID is read from it automatically.
+Get any of these. Two or more is better:
 
-For local development only, you can skip the key and run `gcloud auth application-default login`. The backend then falls back to Application Default Credentials.
+| Provider | Variable | Where |
+|---|---|---|
+| Google AI Studio (Gemini Flash; also reads images) | `GEMINI_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| Groq (fastest) | `GROQ_API_KEY` | [console.groq.com/keys](https://console.groq.com/keys) |
+| NVIDIA NIM (big open models; best for Pro and Coder) | `NVIDIA_API_KEY` | [build.nvidia.com](https://build.nvidia.com): sign in, open any model, **Get API Key** |
+| OpenRouter (`:free` models) | `OPENROUTER_API_KEY` | [openrouter.ai/keys](https://openrouter.ai/keys) |
+
+Vertex AI (paid) is still supported. See [configuration.md](configuration.md#chat-model-routing).
 
 ## 3. Run the backend
 
@@ -52,8 +57,8 @@ Open `backend/.env` and fill in the **Required** block:
 
 ```ini
 FLASK_SECRET_KEY=<python -c "import secrets;print(secrets.token_hex(32))">
-GOOGLE_VERTEX_CREDENTIALS_JSON={"type":"service_account","project_id":"…", …}
 FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account","project_id":"…", …}
+GEMINI_API_KEY=…        # and/or GROQ_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY
 ```
 
 Paste each JSON on a single line. You can also give a file path for `FIREBASE_SERVICE_ACCOUNT_JSON`.
@@ -110,7 +115,7 @@ Each optional block in `backend/.env.example` unlocks something. Common next ste
 | I want… | Add | Guide |
 |---|---|---|
 | Web search in answers | `SERPAPI_API_KEY` (and optionally `TAVILY_API_KEY`) | [configuration.md](configuration.md#search--maps) |
-| Knowledge-base embeddings | `NVIDIA_NIM_API_KEY` | [configuration.md](configuration.md#model-providers) |
+| Knowledge-base embeddings | `NVIDIA_NIM_API_KEY` | [configuration.md](configuration.md#other-model-settings) |
 | Browser voice chat | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | [voice-and-telephony.md](voice-and-telephony.md) |
 | Agents on a phone number | LiveKit + a Vobiz or Exotel SIP trunk | [voice-and-telephony.md](voice-and-telephony.md#3-phone-numbers-sip) |
 | Gmail, Calendar, HubSpot… | `<PROVIDER>_CLIENT_ID` / `_SECRET` | [integrations.md](integrations.md) |
@@ -122,7 +127,7 @@ Each optional block in `backend/.env.example` unlocks something. Common next ste
 |---|---|
 | Login popup closes and nothing happens | Add your host to Firebase **Authorized domains**, and check the `REACT_APP_FIREBASE_*` values |
 | Browser console: `REACT_APP_FIREBASE_* env vars are not set` | `frontend/.env` is missing or you didn't restart `npm run dev` after editing it |
-| Chat replies with a model or permission error | The Vertex service account needs the **Vertex AI User** role, and the Vertex AI API must be enabled |
+| Chat replies "All AI services are currently at capacity" | Every configured provider is rate-limited or rejecting its key. Open `/api/health/llm` to see the cooldowns and reasons, or run `python -m services.llm_providers --test` in `backend/`. Adding another free key adds quota. |
 | `401` on every API call | The frontend is calling a different backend than you think. Check `REACT_APP_API_URL` |
 | CORS error from a custom domain | Add the origin to `ALLOWED_ORIGINS` (comma-separated) in `backend/.env` |
 | Kautilya Computer says the browser is unavailable | Run `python -m playwright install chromium` inside the backend venv |

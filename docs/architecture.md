@@ -28,7 +28,7 @@ flowchart TB
     end
 
     fb[("Firebase Auth<br/>Firestore")]
-    vertex["Vertex AI · Gemini"]
+    vertex["LLM router · Gemini · Groq · NVIDIA · OpenRouter · Vertex"]
     lk["LiveKit Cloud<br/>rooms + SIP"]
     speech["TTS / STT engines"]
 
@@ -69,7 +69,7 @@ sequenceDiagram
     participant API as /api/jarvis/stream
     participant Auth as auth_service
     participant Loop as agent_loop
-    participant LLM as Gemini (Vertex AI)
+    participant LLM as LLM router
     participant Tools as Tools
     participant DB as Firestore
 

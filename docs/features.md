@@ -28,6 +28,9 @@ The chat is the heart of Kautilya. The composer has four modes:
 - **Attachments:** images (vision), PDFs, Word, Excel/CSV
 - **Voice input**, transcribed with Whisper or Nemotron, and **Live** full-duplex voice mode over LiveKit
 - **Share:** a public, read-only link to any chat
+- **Organise chats:** pin, rename or delete any chat from its ⋯ menu in the sidebar. Pinned chats stay at the top, and deleting a chat also disables its share link.
+- **Export:** download the open chat as a Markdown file
+- **Keyboard shortcuts:** `Ctrl/⌘ K` search chats, `Ctrl/⌘ Shift O` new chat, `Ctrl/⌘ B` toggle the sidebar, `/` focus the composer, `Esc` stop an answer, `Ctrl/⌘ /` list them all
 - **Memory:** Kautilya remembers durable facts about you. Review or clear them in Settings.
 - **Personalities:** Kautilya, Rebel, Sunshine, Strategist, Engineer, Professor, Devil's Advocate and Companion, or generate your own
 - **Skills:** activatable expert modes, namely Presentation Architect, Frontend Design Engineer, Research & Whitepapers, Diagram Architect and Data Visualizer
@@ -57,7 +60,7 @@ Sessions are per user, capped by `BROWSER_MAX_SESSIONS` and closed after `BROWSE
 
 ## Deep Research
 
-Deep Research plans search queries, searches SerpAPI and Tavily in parallel, fetches and reads the sources (respecting per-domain limits), runs follow-up rounds, and synthesises a long report with numbered citations. The report opens in the canvas. Every limit is tunable through the `RESEARCH_*` variables in [configuration.md](configuration.md#model-providers).
+Deep Research plans search queries, searches SerpAPI and Tavily in parallel, fetches and reads the sources (respecting per-domain limits), runs follow-up rounds, and synthesises a long report with numbered citations. The report opens in the canvas. Every limit is tunable through the `RESEARCH_*` variables in [configuration.md](configuration.md#other-model-settings).
 
 ## Dashboard
 

@@ -20,6 +20,12 @@ from livekit.agents import (
 from livekit.agents.llm import ChatMessage
 from livekit.plugins import sarvam, silero, cartesia, google, elevenlabs
 from livekit.agents import tts as _tts
+try:
+    # Canonical home in every livekit-agents 1.x; `tts.DEFAULT_API_CONNECT_OPTIONS`
+    # no longer exists in newer releases (1.9+), which crashed this import.
+    from livekit.agents import DEFAULT_API_CONNECT_OPTIONS as _DEFAULT_CONN_OPTS
+except ImportError:
+    _DEFAULT_CONN_OPTS = _tts.DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents.utils import shortuuid as _shortuuid
 import httpx as _httpx
 from services.llm_service import call_vertex_gemini
@@ -39,7 +45,7 @@ class RevealIQTTS(_tts.TTS):
         self._voice = voice
         self._speed = speed
 
-    def synthesize(self, text, *, conn_options=_tts.DEFAULT_API_CONNECT_OPTIONS):
+    def synthesize(self, text, *, conn_options=_DEFAULT_CONN_OPTS):
         return _RevealIQChunkedStream(tts=self, input_text=text, conn_options=conn_options)
 
 
@@ -571,6 +577,63 @@ async def _resolve_agent_doc(ctx: JobContext, parsed_id: str, call_id: str, is_s
     return None, parsed_id
 
 
+def _build_voice_llm():
+    """LLM for the STT→LLM→TTS voice pipeline. Vertex AI when configured,
+    otherwise the free providers, lowest latency first (Groq → Gemini API →
+    the rest; see services/llm_providers.voice_llm_targets). With more than
+    one available they're wrapped in LiveKit's FallbackAdapter, so a 429 on
+    one provider moves the turn to the next instead of going silent."""
+    from services.llm_providers import voice_llm_targets
+    plugins = []
+    for kind, cfg in voice_llm_targets():
+        try:
+            if kind == "vertex":
+                from config import VERTEX_PROJECT_ID, VERTEX_LOCATION, VERTEX_CREDENTIALS
+                # Explicit budget=0 so a real-time voice turn never pays for a
+                # hidden reasoning pass — TTFT matters here more than anywhere else.
+                plugins.append(google.LLM(model=cfg["model"], vertexai=True,
+                                          project=VERTEX_PROJECT_ID, location=VERTEX_LOCATION,
+                                          credentials=VERTEX_CREDENTIALS,
+                                          thinking_config={"thinking_budget": 0}))
+            elif kind == "gemini":
+                plugins.append(google.LLM(model=cfg["model"], api_key=cfg["api_key"], vertexai=False,
+                                          thinking_config={"thinking_budget": 0}))
+            else:
+                from livekit.plugins import openai as lk_openai
+                kwargs = dict(model=cfg["model"], base_url=cfg["base_url"], api_key=cfg["api_key"])
+                if "gpt-oss" in cfg["model"]:
+                    # Keep the reasoning pass minimal for a fast first word.
+                    kwargs["reasoning_effort"] = "low"
+                try:
+                    plugins.append(lk_openai.LLM(**kwargs))
+                except TypeError:
+                    kwargs.pop("reasoning_effort", None)   # older plugin versions
+                    plugins.append(lk_openai.LLM(**kwargs))
+            print(f"[Agent] Voice LLM option: {kind}:{cfg.get('provider', kind)}:{cfg['model']}", flush=True)
+        except Exception as e:
+            print(f"[Agent] Voice LLM option {kind}/{cfg.get('model')} unavailable: {e}", flush=True)
+    if not plugins:
+        raise RuntimeError("No LLM provider configured for voice agents — set GROQ_API_KEY or "
+                           "GEMINI_API_KEY (or NVIDIA_API_KEY / OPENROUTER_API_KEY)")
+    if len(plugins) == 1:
+        return plugins[0]
+    try:
+        from livekit.agents.llm import FallbackAdapter
+        return FallbackAdapter(plugins)
+    except Exception as e:
+        print(f"[Agent] FallbackAdapter unavailable ({e}) — using first voice LLM only", flush=True)
+        return plugins[0]
+
+
+def _gemini_live_auth_kwargs():
+    """Gemini Live auth when Vertex isn't configured: the free Gemini API key."""
+    from services.llm_providers import registry
+    reg = registry()
+    if "vertex" in reg or "gemini" not in reg:
+        return {}
+    return {"api_key": reg["gemini"]["keys"][0], "vertexai": False}
+
+
 def _resolve_gemini_model(db_model: str) -> str:
     """Map the dashboard's friendly Gemini aliases to a real, currently-supported
     Live API model id. The legacy `gemini-2.0-flash-exp` is no longer offered
@@ -1065,6 +1128,7 @@ async def entrypoint(ctx: JobContext):
                 "voice": agent_voice if agent_voice in ["Puck", "Charon", "Kore", "Fenrir", "Aoede"] else "Puck",
                 "instructions": gemini_instructions,
                 "temperature": 0.8,
+                **_gemini_live_auth_kwargs(),
             }
             try: llm_plugin = google.realtime.RealtimeModel(language=agent_language, **llm_kwargs)
             except: llm_plugin = google.realtime.RealtimeModel(**llm_kwargs)
@@ -1140,17 +1204,9 @@ async def entrypoint(ctx: JobContext):
                 # Default to Sarvam Bulbul v3
                 tts = sarvam.TTS(target_language_code=agent_language, speaker=voice_id, model="bulbul:v3")
 
-            from services.agent_loop_service import FAST_MODEL as _LK_FAST_MODEL
-            from config import VERTEX_PROJECT_ID, VERTEX_LOCATION, VERTEX_CREDENTIALS
-            # google.LLM talks to Vertex AI directly (same service-account auth
-            # as services/llm_service.call_vertex_gemini) — no extra HTTP hop
-            # through our own proxy, which matters for a real-time voice turn.
-            llm_plugin = google.LLM(model=_LK_FAST_MODEL, vertexai=True,
-                                    project=VERTEX_PROJECT_ID, location=VERTEX_LOCATION,
-                                    credentials=VERTEX_CREDENTIALS,
-                                    # Explicit budget=0 so a real-time voice turn never pays for a
-                                    # hidden reasoning pass — TTFT matters here more than anywhere else.
-                                    thinking_config={"thinking_budget": 0})
+            # Talks to the provider directly (no hop through our own proxy),
+            # which matters for a real-time voice turn.
+            llm_plugin = _build_voice_llm()
             # Wrap TTS through the cleaner so special characters are filtered
             tts = _CleanTTSWrapper(tts)
             session = AgentSession(vad=vad, stt=stt, llm=llm_plugin, tts=tts)

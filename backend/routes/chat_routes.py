@@ -228,7 +228,10 @@ def _generate_chat_title(uid, session_id, user_msg, assistant_msg):
             ref = db.collection('users').document(uid).collection('conversations').document(session_id)
             snap = ref.get()
             if snap.exists:
-                existing = (snap.to_dict() or {}).get('title')
+                snap_data = snap.to_dict() or {}
+                if snap_data.get('title_custom'):
+                    return  # the user renamed this chat
+                existing = snap_data.get('title')
                 if existing and len(existing) > 0 and len(existing) < 60 and not existing.startswith('New Chat'):
                     return  # leave intact
 
@@ -1049,8 +1052,8 @@ def get_all_history():
             limit = 100
         before = request.args.get('before')
 
-        q = db.collection('users').document(uid).collection('conversations') \
-              .order_by('last_updated', direction=firestore.Query.DESCENDING)
+        conv_col = db.collection('users').document(uid).collection('conversations')
+        q = conv_col.order_by('last_updated', direction=firestore.Query.DESCENDING)
         if before:
             try:
                 from datetime import datetime
@@ -1079,8 +1082,78 @@ def get_all_history():
             if doc.id.startswith('cli-'):
                 continue
             chats.append(data)
+        # Pinned chats belong at the top of the sidebar even when they are
+        # older than the first page, so the first page also carries every
+        # pinned chat. An equality filter alone needs no composite index.
+        if not before:
+            try:
+                seen = {c['session_id'] for c in chats}
+                for doc in conv_col.where('pinned', '==', True).limit(_MAX_PINNED).stream():
+                    if doc.id in seen or doc.id.startswith('cli-'):
+                        continue
+                    data = doc.to_dict()
+                    data['session_id'] = doc.id
+                    lu = data.get('last_updated')
+                    try:
+                        data['last_updated'] = lu.isoformat() if lu else None
+                    except Exception:
+                        data['last_updated'] = None
+                    chats.append(data)
+            except Exception as pe:
+                print(f"[History] pinned lookup failed: {pe}")
         # Only advertise another page when this one came back full.
         return jsonify({"chats": chats, "next_before": next_before if fetched >= limit else None})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+_MAX_PINNED = 50
+_MAX_TITLE_LEN = 80
+
+
+@chat_bp.route('/jarvis/history/<session_id>', methods=['PATCH'])
+def update_chat_meta(session_id):
+    """Rename and/or pin a conversation. Body: {"title": str, "pinned": bool}.
+    A user-set title is flagged `title_custom` so the background title
+    generator never overwrites it."""
+    from extensions import db
+    token_data = verify_firebase_token()
+    uid = token_data.get('uid') if token_data else None
+    if not uid:
+        return jsonify({"error": "Unauthorized"}), 401
+    if not db:
+        return jsonify({"error": "Database unavailable"}), 503
+    body = request.get_json(silent=True) or {}
+    update = {}
+    if 'title' in body:
+        title = body.get('title')
+        if not isinstance(title, str):
+            return jsonify({"error": "title must be a string"}), 400
+        title = ' '.join(title.split())[:_MAX_TITLE_LEN]
+        if not title:
+            return jsonify({"error": "title cannot be empty"}), 400
+        update['title'] = title
+        update['title_custom'] = True
+    if 'pinned' in body:
+        pinned = body.get('pinned')
+        if not isinstance(pinned, bool):
+            return jsonify({"error": "pinned must be true or false"}), 400
+        update['pinned'] = pinned
+    if not update:
+        return jsonify({"error": "Nothing to update"}), 400
+    try:
+        conv_col = db.collection('users').document(uid).collection('conversations')
+        ref = conv_col.document(session_id)
+        if not ref.get().exists:
+            return jsonify({"error": "Conversation not found"}), 404
+        if update.get('pinned'):
+            pinned_count = sum(1 for d in conv_col.where('pinned', '==', True).limit(_MAX_PINNED + 1).stream()
+                               if d.id != session_id)
+            if pinned_count >= _MAX_PINNED:
+                return jsonify({"error": f"You can pin up to {_MAX_PINNED} chats"}), 400
+        ref.set(update, merge=True)
+        out = {k: v for k, v in update.items() if k in ('title', 'pinned')}
+        return jsonify({"ok": True, "session_id": session_id, **out})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1159,9 +1232,28 @@ def delete_chat_history(session_id):
         return jsonify({"status": "ok"})
     try:
         doc_ref = db.collection('users').document(uid).collection('conversations').document(session_id)
-        msgs = doc_ref.collection('messages').limit(100).stream()
-        for m in msgs:
-            m.reference.delete()
+        # Once the chat is gone its share dialog can never be opened again,
+        # so a live public link could no longer be revoked: kill it now.
+        try:
+            share_id = ((doc_ref.get().to_dict() or {}).get('share_id'))
+            if share_id:
+                share_ref = db.collection('shared_chats').document(share_id)
+                share_doc = share_ref.get()
+                if share_doc.exists and (share_doc.to_dict() or {}).get('uid') == uid:
+                    share_ref.set({"revoked": True}, merge=True)
+        except Exception as se:
+            print(f"[History] share revoke on delete failed: {se}")
+        # Delete every message, not just the first page: Firestore does not
+        # remove a subcollection with its parent, so leftovers would be
+        # orphaned and still restored into context by _get_conversation.
+        while True:
+            page = list(doc_ref.collection('messages').limit(400).stream())
+            if not page:
+                break
+            batch = db.batch()
+            for m in page:
+                batch.delete(m.reference)
+            batch.commit()
         doc_ref.delete()
         user_id = uid or "guest"
         if user_id in conversations and session_id in conversations[user_id]:

@@ -13,7 +13,7 @@ Self-hostable, OpenAI-compatible, and built for India 🇮🇳
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7C3AED?style=for-the-badge" /></a>
 <img alt="Python 3.11" src="https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white" />
 <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?style=for-the-badge&logo=react&logoColor=white" />
-<img alt="Gemini on Vertex AI" src="https://img.shields.io/badge/Gemini-Vertex_AI-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white" />
+<img alt="Runs on free LLM APIs" src="https://img.shields.io/badge/LLMs-free_tier_ready-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white" />
 <img alt="LiveKit" src="https://img.shields.io/badge/Voice-LiveKit-FF5A5F?style=for-the-badge&logo=webrtc&logoColor=white" />
 <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-22C55E?style=for-the-badge" /></a>
 
@@ -78,7 +78,7 @@ Agent Studio deploys voice and chat agents with their own persona, voice and kno
 <td width="33%" valign="top">
 
 ### 💬 Chat & reasoning
-- Four model tiers (**Daily · Pro · Coder · Fast**) on Gemini via Vertex AI, with automatic fallbacks
+- Four model tiers (**Daily · Pro · Coder · Fast**) routed across free LLM APIs (Gemini, Groq, NVIDIA NIM, OpenRouter) or Vertex AI, with automatic failover
 - Streaming "thinking" and a visible **ReAct** step timeline for every tool call
 - **Deep Research** with quick / standard / exhaustive depth and a PRD mode
 - **Truth Lens**: a second model family cross-examines each answer and shows a verification badge
@@ -169,7 +169,7 @@ flowchart TB
 
     subgraph platform["Models · tools · data"]
         direction LR
-        gemini["Gemini<br/>Vertex AI"]
+        gemini["LLM router<br/>Gemini · Groq · NVIDIA · OpenRouter"]
         speech["TTS · STT<br/>Kokoro · Nemotron · Sarvam"]
         browser["Headless<br/>Chromium"]
         ext["59 apps<br/>+ MCP"]
@@ -192,7 +192,7 @@ Read the full tour, including the request lifecycle, the agent loop and the data
 
 ## 🚀 Quick start
 
-**You need:** Python 3.11, Node.js 20+, a [Firebase](https://console.firebase.google.com) project (Auth + Firestore), and a Google Cloud service account with the **Vertex AI User** role.
+**You need:** Python 3.11, Node.js 20+, a [Firebase](https://console.firebase.google.com) project (Auth + Firestore), and at least one free AI key (Gemini, Groq, NVIDIA NIM or OpenRouter).
 
 ```bash
 git clone https://github.com/HarshCoder1122/jarvis.git kautilya
@@ -229,7 +229,7 @@ Open **http://localhost:3000**, sign in with Google and start chatting. To serve
 | Variable | Where | What it's for |
 |---|---|---|
 | `FLASK_SECRET_KEY` | backend | Signs sessions. Generate with `python -c "import secrets;print(secrets.token_hex(32))"` |
-| `GOOGLE_VERTEX_CREDENTIALS_JSON` | backend | Service-account JSON (one line). Powers every chat model. |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` / `NVIDIA_API_KEY` / `OPENROUTER_API_KEY` | backend | At least one. All free; set several for more quota. See [chat model routing](docs/configuration.md#chat-model-routing). |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | backend | Firebase Admin: verifies logins, stores chats in Firestore |
 | `REACT_APP_FIREBASE_*` | frontend | Your Firebase web app config (public by design) |
 | `REACT_APP_API_URL` | frontend | Backend URL, `http://localhost:5000` locally |
@@ -308,7 +308,7 @@ For agents, the embeddable widget, leads, campaigns and research endpoints, see 
 
 | Guide | What's inside |
 |---|---|
-| 🏁 [Getting started](docs/getting-started.md) | Local setup, step by step, including Firebase and Vertex AI |
+| 🏁 [Getting started](docs/getting-started.md) | Local setup, step by step, including Firebase and free AI keys |
 | ⚙️ [Configuration](docs/configuration.md) | Every environment variable, grouped by feature |
 | 🏗️ [Architecture](docs/architecture.md) | Components, request lifecycle, agent loop, data model |
 | ✨ [Features](docs/features.md) | What each part of the product does and how to use it |

@@ -124,15 +124,16 @@ def health_check_simple():
 
 @static_bp.route('/api/health/llm', methods=['GET'])
 def llm_health():
-    """Live self-healing model-mesh status: per-model circuit-breaker state,
-    consecutive failures, cooldowns, last latency and last error."""
-    from config import VERTEX_CREDENTIALS, VERTEX_PROJECT_ID
+    """Live LLM status: which providers are enabled (key counts, never the
+    keys), which model each tier resolves to on each provider, active
+    rate-limit cooldowns, and per-model circuit-breaker state."""
     from services.llm_service import llm_health_snapshot
+    from services.llm_providers import status_snapshot
     snap = llm_health_snapshot()
-    snap["providers"] = {
-        "vertex_configured": bool(VERTEX_CREDENTIALS) or bool(VERTEX_PROJECT_ID),
-        "vertex_project": VERTEX_PROJECT_ID,
-    }
+    try:
+        snap["providers"] = status_snapshot()
+    except Exception as e:
+        snap["providers"] = {"error": str(e)}
     return jsonify(snap)
 
 

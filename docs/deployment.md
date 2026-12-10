@@ -52,7 +52,7 @@ docker run -p 7860:7860 --env-file .env kautilya-backend
 
 1. Create a Space with the **Docker** SDK. `backend/README.md` already carries the front-matter (`sdk: docker`, `app_port: 7860`).
 2. Push the contents of `backend/`, including the built `static/` folder.
-3. Add every secret under **Settings → Variables and secrets**, never in files. `GOOGLE_VERTEX_CREDENTIALS_JSON` and `FIREBASE_SERVICE_ACCOUNT_JSON` go in as one-line JSON.
+3. Add every secret under **Settings → Variables and secrets**, never in files. `FIREBASE_SERVICE_ACCOUNT_JSON` goes in as one-line JSON, and so does `GOOGLE_VERTEX_CREDENTIALS_JSON` if you use Vertex. Add at least one chat-model key (`GEMINI_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`).
 4. `PUBLIC_BASE_URL` is detected automatically from the Space name, and webhook URLs are built from it.
 
 > [!TIP]

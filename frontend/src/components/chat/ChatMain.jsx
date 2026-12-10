@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { SidebarSimple, ArrowRight, Paperclip, Code, MagnifyingGlass, Lightning, Columns, CaretDown, X, Microphone, MicrophoneSlash, Phone, StopCircle, File, Image, Camera, HardDrive, HardDrives, Cpu, Brain, Diamond, Lock, ShareNetwork, Copy, Check, Sparkle, Presentation, Layout, FileMagnifyingGlass, GitBranch, ChartBar } from "@phosphor-icons/react";
+import { SidebarSimple, ArrowRight, Paperclip, Code, MagnifyingGlass, Lightning, Columns, CaretDown, X, Microphone, MicrophoneSlash, Phone, StopCircle, File, Image, Camera, HardDrive, HardDrives, Cpu, Brain, Diamond, Lock, ShareNetwork, Copy, Check, Sparkle, Presentation, Layout, FileMagnifyingGlass, GitBranch, ChartBar, DownloadSimple } from "@phosphor-icons/react";
 import { ChatMessage } from "@/components/chat/ChatMessage";
 import { QuestionPrompt } from "@/components/chat/QuestionPrompt";
 import { extractQuestionBlock, parseQuestion } from "../../lib/questionBlock";
@@ -8,6 +8,7 @@ import { LiveKitVoice } from "@/components/chat/LiveKitVoice";
 import { chatAPI, getAuthHeaders, integrationsAPI, skillsAPI } from "../../lib/api";
 import { extractArtifact, mergeProjectCode } from "../../lib/artifacts";
 import { hydrateHistoryMessage } from "../../lib/hydrateMessage";
+import { downloadChatMarkdown } from "../../lib/chatExport";
 // ReActSteps is rendered inside ChatMessage — no need to import here
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -72,7 +73,7 @@ const _writeStreamCache = (sid, messages, streaming) => {
   } catch { /* quota / private mode — soft-fail */ }
 };
 
-export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSidebar, canvasOpen, onToggleCanvas, onOpenCanvas, computerOpen, onToggleComputer, onComputerActivity, onBrowseUpdate, activeMode, onSetMode, theme, toggleTheme, sessionId, onSessionChange, onNewSession, onStreamComplete }) {
+export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSidebar, canvasOpen, onToggleCanvas, onOpenCanvas, computerOpen, onToggleComputer, onComputerActivity, onBrowseUpdate, activeMode, onSetMode, theme, toggleTheme, sessionId, onSessionChange, onNewSession, onStreamComplete, conversationTitle }) {
   // Restore previous in-progress messages synchronously so a remount (after
   // navigating to dashboard / switching tabs) never shows a blank screen.
   const [messages, setMessages] = useState(() => _readStreamCache(sessionId)?.messages || []);
@@ -556,6 +557,36 @@ export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSideba
     setIsStreaming(false);
     setIsThinking(false);
   };
+
+  // Global keys while the chat is open: Esc stops a running answer, "/"
+  // jumps to the composer. Both stay out of the way of open dialogs and of
+  // anything the user is typing into.
+  const stopGenerationRef = useRef(null);
+  stopGenerationRef.current = isStreaming || isThinking ? handleStopGeneration : null;
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      // Only open Radix dialogs/menus count: the PWA install banner also
+      // uses role="dialog" and can sit on screen for a long time.
+      const dialogOpen = !!document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"]');
+      if (e.key === 'Escape' && stopGenerationRef.current && !dialogOpen) {
+        e.preventDefault();
+        stopGenerationRef.current();
+        return;
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !dialogOpen) {
+        const el = document.activeElement;
+        const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+        if (!typing && inputRef.current) {
+          e.preventDefault();
+          inputRef.current.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleSend = async (overrideText) => {
     // Accept a direct text argument (interactive-question answers call
@@ -1079,16 +1110,6 @@ export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSideba
             <SidebarSimple className="w-5 h-5 text-muted-foreground" />
           </button>
 
-          {sidebarCollapsed && (
-            <button
-              data-testid="expand-sidebar-btn"
-              onClick={onExpandSidebar}
-              className="hidden md:block p-1.5 rounded-md hover:bg-accent transition-colors duration-200 mr-1"
-            >
-              <SidebarSimple className="w-4 h-4 text-muted-foreground" />
-            </button>
-          )}
-
           {/* Mode Selector — locked once the chat has started (new chat to switch) */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild disabled={modeLocked}>
@@ -1167,6 +1188,18 @@ export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSideba
           >
             <ShareNetwork className={`w-3.5 h-3.5 ${sharing ? 'animate-pulse' : ''}`} weight="duotone" />
             <span className="hidden sm:inline">{sharing ? '…' : 'Share'}</span>
+          </button>
+
+          {/* Export — downloads this chat as a Markdown file */}
+          <button
+            data-testid="export-chat-btn"
+            onClick={() => downloadChatMarkdown(messages, conversationTitle)}
+            disabled={messages.length === 0 || isStreaming}
+            title={messages.length === 0 ? "Send a message first to export" : "Download this chat as Markdown"}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium hover:bg-accent text-muted-foreground transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <DownloadSimple className="w-3.5 h-3.5" weight="duotone" />
+            <span className="hidden lg:inline">Export</span>
           </button>
 
           <button
@@ -1293,8 +1326,10 @@ export function ChatMain({ sidebarCollapsed, onExpandSidebar, onOpenMobileSideba
                       .map(part => part.text || '')
                       .join('\n');
                   }
-                  setInputValue(userText);
-                  setTimeout(() => handleSend(), 50);
+                  // Pass the text directly: handleSend in this closure still
+                  // sees the old inputValue, so setInputValue + handleSend()
+                  // left the prompt sitting in the box unsent.
+                  handleSend(userText);
                 }
               }}
               onOpenArtifact={(artifactOverride) => onOpenCanvas(artifactOverride || {
