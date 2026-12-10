@@ -4,6 +4,8 @@ import { ChatMain } from "@/components/chat/ChatMain";
 import { CanvasPane } from "@/components/chat/CanvasPane";
 import { ComputerPanel } from "@/components/chat/ComputerPanel";
 import { OnboardingModal } from "@/components/shared/OnboardingModal";
+import { ShortcutsDialog, MOD } from "@/components/shared/ShortcutsDialog";
+import { toast } from "@/hooks/use-toast";
 import { chatAPI } from "../lib/api";
 
 // Local mirror of the first page of chat history so the sidebar paints
@@ -23,6 +25,11 @@ const _writeHistoryCache = (uid, chats) => {
   catch { /* quota / private mode — soft-fail */ }
 };
 
+const _SIDEBAR_KEY = 'kchat:sidebar-collapsed';
+const _convId = (c) => c.session_id || c.id;
+const _isMobile = () => typeof window !== 'undefined' && !!window.matchMedia
+  && window.matchMedia('(max-width: 768px)').matches;
+
 export default function ChatPage({ theme, toggleTheme, user }) {
   const _cachedHistory = _readHistoryCache(user?.uid);
   const [selectedConversation, setSelectedConversation] = useState(null);
@@ -39,7 +46,13 @@ export default function ChatPage({ theme, toggleTheme, user }) {
   // screen" rather than a card per action.
   const [browserState, setBrowserState] = useState(null);
   const [browseSignal, setBrowseSignal] = useState(0);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Desktop sidebar collapsed to the icon rail; remembered across visits.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem(_SIDEBAR_KEY) === '1'; } catch { return false; }
+  });
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // Bumped by Ctrl/Cmd+K; the sidebar opens and focuses its search box.
+  const [searchSignal, setSearchSignal] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeMode, setActiveMode] = useState('pro'); // Pro selected by default on open
   const [conversations, setConversations] = useState(_cachedHistory || []);
@@ -148,6 +161,85 @@ export default function ChatPage({ theme, toggleTheme, user }) {
 
   useEffect(() => { refreshSessions(); }, [refreshSessions]);
 
+  useEffect(() => {
+    try { localStorage.setItem(_SIDEBAR_KEY, sidebarCollapsed ? '1' : '0'); } catch { /* private mode */ }
+  }, [sidebarCollapsed]);
+
+  // Keep the instant-paint cache in step with renames, pins and deletes.
+  useEffect(() => {
+    if (!convoLoading) _writeHistoryCache(user?.uid, conversations);
+  }, [conversations, convoLoading, user?.uid]);
+
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+
+  const patchConversation = useCallback((id, changes) => {
+    setConversations(prev => prev.map(c => (_convId(c) === id ? { ...c, ...changes } : c)));
+  }, []);
+
+  const handleRenameConversation = useCallback(async (id, title) => {
+    const before = conversationsRef.current.find(c => _convId(c) === id);
+    patchConversation(id, { title });
+    try {
+      await chatAPI.updateConversation(id, { title });
+    } catch (e) {
+      patchConversation(id, { title: before?.title });
+      toast({ title: "Couldn't rename the chat", description: e?.response?.data?.error || 'Please try again.', variant: 'destructive' });
+    }
+  }, [patchConversation]);
+
+  const handleTogglePin = useCallback(async (id, pinned) => {
+    patchConversation(id, { pinned });
+    try {
+      await chatAPI.updateConversation(id, { pinned });
+    } catch (e) {
+      patchConversation(id, { pinned: !pinned });
+      toast({ title: pinned ? "Couldn't pin the chat" : "Couldn't unpin the chat", description: e?.response?.data?.error || 'Please try again.', variant: 'destructive' });
+    }
+  }, [patchConversation]);
+
+  const handleDeleteConversation = useCallback(async (id) => {
+    const snapshot = conversationsRef.current;
+    setConversations(prev => prev.filter(c => _convId(c) !== id));
+    setSelectedConversation(cur => (cur === id ? null : cur));
+    try {
+      await chatAPI.deleteConversation(id);
+      toast({ title: 'Chat deleted' });
+    } catch (e) {
+      setConversations(snapshot);
+      toast({ title: "Couldn't delete the chat", description: e?.response?.data?.error || 'Please try again.', variant: 'destructive' });
+    }
+  }, []);
+
+  // App-wide shortcuts. Esc and "/" live in ChatMain, next to the composer.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        setSidebarCollapsed(false);
+        if (_isMobile()) setMobileSidebarOpen(true);
+        setSearchSignal(n => n + 1);
+      } else if (key === 'o' && e.shiftKey) {
+        e.preventDefault();
+        setSelectedConversation(null);
+        setMobileSidebarOpen(false);
+      } else if (key === 'b' && !e.shiftKey) {
+        e.preventDefault();
+        if (_isMobile()) setMobileSidebarOpen(o => !o);
+        else setSidebarCollapsed(c => !c);
+      } else if (key === '/') {
+        e.preventDefault();
+        setShortcutsOpen(o => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const selectedTitle = conversations.find(c => _convId(c) === selectedConversation)?.title;
+
   // Optimistically add a new session to the top of the sidebar.
   const addOptimisticSession = useCallback((sess) => {
     setConversations(prev => {
@@ -168,7 +260,8 @@ export default function ChatPage({ theme, toggleTheme, user }) {
       <ChatSidebar
         selectedConversation={selectedConversation}
         onSelectConversation={setSelectedConversation}
-        onCollapse={() => setSidebarCollapsed(true)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed(c => !c)}
         theme={theme}
         toggleTheme={toggleTheme}
         user={user}
@@ -176,10 +269,15 @@ export default function ChatPage({ theme, toggleTheme, user }) {
         onClose={() => setMobileSidebarOpen(false)}
         conversations={conversations}
         loading={convoLoading}
-        onRefresh={refreshSessions}
         onLoadMore={loadMoreSessions}
         hasMore={!!historyCursor}
         loadingMore={loadingMore}
+        onRenameConversation={handleRenameConversation}
+        onTogglePin={handleTogglePin}
+        onDeleteConversation={handleDeleteConversation}
+        onShowShortcuts={() => setShortcutsOpen(true)}
+        searchSignal={searchSignal}
+        shortcutHint={`${MOD} K`}
       />
       <ChatMain
         sidebarCollapsed={sidebarCollapsed}
@@ -200,6 +298,7 @@ export default function ChatPage({ theme, toggleTheme, user }) {
         onSessionChange={setSelectedConversation}
         onNewSession={addOptimisticSession}
         onStreamComplete={handleStreamComplete}
+        conversationTitle={selectedTitle}
       />
       {canvasOpen && (
         <CanvasPane
@@ -218,6 +317,7 @@ export default function ChatPage({ theme, toggleTheme, user }) {
         />
       )}
       <OnboardingModal user={user} />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
   );
 }

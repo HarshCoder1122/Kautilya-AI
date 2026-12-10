@@ -289,6 +289,12 @@ export const chatAPI = {
     return response.data;
   },
 
+  // Rename and/or pin a conversation: updateConversation(id, { title, pinned }).
+  updateConversation: async (sessionId, changes) => {
+    const response = await api.patch(`/api/jarvis/history/${sessionId}`, changes);
+    return response.data;
+  },
+
   // Create (or refresh) a public share link for a conversation. Returns
   // { share_id, url }. The same session always maps to the same link.
   share: async (sessionId) => {

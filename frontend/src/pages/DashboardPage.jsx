@@ -1,13 +1,11 @@
 import { useState } from "react";
 import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import {
-  Robot, Users, Megaphone, Phone, ChartBar, ChatCircleDots,
-  Gear, SignOut, CaretLeft, SpeakerHigh, PlugsConnected, Terminal, List, CreditCard, Microphone
+  Robot, Users, Megaphone, Phone, ChartBar, ChatCircleDots, ChartLineUp,
+  SpeakerHigh, PlugsConnected, Terminal, List, Microphone, ArrowLeft, Gear, CreditCard
 } from "@phosphor-icons/react";
-import { ThemeToggle } from "@/components/shared/ThemeToggle";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { logout } from "../lib/firebase";
-import { UserCircle } from "@phosphor-icons/react";
+import { SidebarUserMenu } from "@/components/shared/SidebarUserMenu";
 import AgentStudio, { AgentDetailPage } from "@/components/dashboard/AgentStudio";
 import UsagePage from "@/components/dashboard/UsagePage";
 import LeadManagement from "@/components/dashboard/LeadManagement";
@@ -22,29 +20,66 @@ import Integrations from "@/components/dashboard/Integrations";
 import DeveloperAPI from "@/components/dashboard/DeveloperAPI";
 import Billing from "@/components/dashboard/Billing";
 
-const navItems = [
-  { id: 'agents', label: 'Agent Studio', icon: Robot, path: '/dashboard' },
-  { id: 'leads', label: 'Leads', icon: Users, path: '/dashboard/leads' },
-  { id: 'campaigns', label: 'Campaigns', icon: Megaphone, path: '/dashboard/campaigns' },
-  { id: 'calls', label: 'Call Analytics', icon: Phone, path: '/dashboard/calls' },
-  { id: 'analytics', label: 'BI Analytics', icon: ChartBar, path: '/dashboard/analytics' },
-  { id: 'widgets', label: 'Widgets', icon: ChatCircleDots, path: '/dashboard/widgets' },
-  { id: 'tts', label: 'TTS Studio', icon: SpeakerHigh, path: '/dashboard/tts' },
-  { id: 'stt', label: 'STT Studio', icon: Microphone, path: '/dashboard/stt' },
-  { id: 'integrations', label: 'Integrations', icon: PlugsConnected, path: '/dashboard/integrations' },
-  { id: 'api', label: 'Developer API', icon: Terminal, path: '/dashboard/api' },
-  { id: 'billing', label: 'Billing', icon: CreditCard, path: '/dashboard/billing' },
-  { id: 'usage', label: 'Usage', icon: ChartBar, path: '/dashboard/usage' },
+// Grouped so the sidebar reads as a few short lists instead of one long one.
+const navSections = [
+  {
+    label: 'Agents',
+    items: [
+      { id: 'agents', label: 'Agent Studio', icon: Robot, path: '/dashboard' },
+      { id: 'widgets', label: 'Website widget', icon: ChatCircleDots, path: '/dashboard/widgets' },
+      { id: 'integrations', label: 'Integrations', icon: PlugsConnected, path: '/dashboard/integrations' },
+    ],
+  },
+  {
+    label: 'Customers',
+    items: [
+      { id: 'leads', label: 'Leads', icon: Users, path: '/dashboard/leads' },
+      { id: 'campaigns', label: 'Campaigns', icon: Megaphone, path: '/dashboard/campaigns' },
+      { id: 'calls', label: 'Call analytics', icon: Phone, path: '/dashboard/calls' },
+    ],
+  },
+  {
+    label: 'Insights',
+    items: [
+      { id: 'analytics', label: 'BI analytics', icon: ChartBar, path: '/dashboard/analytics' },
+      { id: 'usage', label: 'Usage', icon: ChartLineUp, path: '/dashboard/usage' },
+    ],
+  },
+  {
+    label: 'Voice',
+    items: [
+      { id: 'tts', label: 'Text to speech', icon: SpeakerHigh, path: '/dashboard/tts' },
+      { id: 'stt', label: 'Speech to text', icon: Microphone, path: '/dashboard/stt' },
+    ],
+  },
+  {
+    label: 'Developers',
+    items: [
+      { id: 'api', label: 'API keys', icon: Terminal, path: '/dashboard/api' },
+    ],
+  },
 ];
+
+// Pages reached from the account menu rather than the nav list.
+const accountPages = [
+  { id: 'settings', label: 'Settings', icon: Gear, path: '/dashboard/settings' },
+  { id: 'billing', label: 'Billing & plan', icon: CreditCard, path: '/dashboard/billing' },
+];
+
+const allPages = [...navSections.flatMap(s => s.items), ...accountPages];
+
+function findActivePage(pathname) {
+  const path = pathname.replace(/\/+$/, '') || '/dashboard';
+  if (path.startsWith('/dashboard/agents')) return allPages[0];
+  return allPages.find(p => p.path === path) || allPages[0];
+}
 
 export default function DashboardPage({ theme, toggleTheme, user }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  const activeItem = navItems.find(item =>
-    item.path === location.pathname
-  ) || navItems[0];
+  const activeItem = findActivePage(location.pathname);
 
   const handleNavClick = (path) => {
     navigate(path);
@@ -57,91 +92,57 @@ export default function DashboardPage({ theme, toggleTheme, user }) {
       <div className={`sidebar-overlay ${mobileSidebarOpen ? 'active' : ''}`} onClick={() => setMobileSidebarOpen(false)} />
 
       {/* Sidebar */}
-      <div className={`dashboard-sidebar ${mobileSidebarOpen ? 'open' : ''}`} data-testid="dashboard-sidebar">
-        {/* Logo */}
-        <div className="p-4 flex items-center justify-between border-b border-[var(--k-border)]">
-          <div className="flex items-center gap-2">
-            <img src="/logo.png" alt="Kautilya Logo" className="w-7 h-7 object-contain" />
-            <div>
-              <span className="text-sm font-semibold k-heading tracking-tight text-foreground">Kautilya</span>
-              <span className="text-[10px] text-muted-foreground ml-1">Dashboard</span>
-            </div>
-          </div>
-          <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
+      <aside className={`dashboard-sidebar ${mobileSidebarOpen ? 'open' : ''}`} data-testid="dashboard-sidebar">
+        <div className="h-14 px-3 flex items-center gap-2 shrink-0">
+          <img src="/logo.png" alt="" className="w-6 h-6 object-contain ml-1" />
+          <span className="text-[15px] font-semibold k-heading tracking-tight text-foreground">Kautilya</span>
+          <span className="text-[11px] text-muted-foreground px-1.5 py-0.5 rounded-md bg-accent">Dashboard</span>
         </div>
 
-        {/* Mobile close button area — tap outside closes sidebar via overlay */}
-
-        {/* Navigation */}
-        <ScrollArea className="flex-1 py-3">
-          <div className="px-3 mb-2">
-            <span className="px-2 text-[10px] tracking-[0.2em] uppercase font-semibold text-muted-foreground">Management</span>
-          </div>
-          <div className="px-2 space-y-0.5">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                data-testid={`nav-${item.id}`}
-                onClick={() => handleNavClick(item.path)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md transition-all duration-200 text-left ${
-                  activeItem.id === item.id
-                    ? 'bg-[var(--k-brand)]/10 text-[var(--k-brand)]'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                }`}
-              >
-                <item.icon className="w-4 h-4" weight={activeItem.id === item.id ? 'duotone' : 'regular'} />
-                <span className="text-sm font-medium">{item.label}</span>
-              </button>
-            ))}
-          </div>
-        </ScrollArea>
-
-        {/* Footer */}
-        <div className="p-3 border-t border-[var(--k-border)] space-y-0.5">
+        <div className="px-2 shrink-0">
           <button
             data-testid="back-to-chat-btn"
-            onClick={() => { navigate('/'); setMobileSidebarOpen(false); }}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors text-sm"
+            onClick={() => handleNavClick('/')}
+            className="w-full h-9 flex items-center gap-2.5 px-2 rounded-lg hover:bg-accent transition-colors text-[13px] text-foreground/85"
           >
-            <CaretLeft className="w-4 h-4" />
-            <span>Back to Chat</span>
+            <ArrowLeft className="w-[18px] h-[18px] text-muted-foreground" />
+            <span>Back to chat</span>
           </button>
-          <button
-            data-testid="settings-btn"
-            onClick={() => handleNavClick('/dashboard/settings')}
-            className={`w-full flex items-center gap-3 px-3 py-2 rounded-md transition-colors text-sm ${
-              activeItem.id === 'settings'
-                ? 'bg-[var(--k-brand)]/10 text-[var(--k-brand)]'
-                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-            }`}
-          >
-            <Gear className="w-4 h-4" />
-            <span>Settings</span>
-          </button>
-          <button
-            data-testid="sign-out-btn"
-            onClick={() => logout()}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-muted-foreground hover:bg-rose-500/10 hover:text-rose-400 transition-colors text-sm"
-          >
-            <SignOut className="w-4 h-4" />
-            <span>Sign Out</span>
-          </button>
-
-          <div className="pt-2 px-1">
-            <div className="flex items-center gap-2 p-2 rounded-lg bg-white/5 border border-white/5 overflow-hidden">
-              {user?.photoURL ? (
-                <img src={user.photoURL} alt="" className="w-7 h-7 rounded-full" />
-              ) : (
-                <UserCircle className="w-7 h-7 text-muted-foreground" />
-              )}
-              <div className="overflow-hidden">
-                <div className="text-[10px] font-medium truncate text-foreground">{user?.displayName || 'User'}</div>
-                <div className="text-[9px] truncate text-muted-foreground">{user?.email}</div>
-              </div>
-            </div>
-          </div>
         </div>
-      </div>
+
+        <ScrollArea className="flex-1 mt-3">
+          <nav className="px-2 pb-3">
+            {navSections.map((section) => (
+              <div key={section.label} className="mb-4">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">{section.label}</div>
+                <div className="space-y-px">
+                  {section.items.map((item) => {
+                    const active = activeItem.id === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        data-testid={`nav-${item.id}`}
+                        onClick={() => handleNavClick(item.path)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`w-full h-8 flex items-center gap-2.5 px-2.5 rounded-lg transition-colors text-[13px] text-left ${
+                          active ? 'bg-accent text-foreground font-medium' : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                        }`}
+                      >
+                        <item.icon className={`w-4 h-4 shrink-0 ${active ? 'text-[var(--k-brand)]' : 'text-muted-foreground'}`} weight={active ? 'duotone' : 'regular'} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+        </ScrollArea>
+
+        <div className="p-2 shrink-0 border-t border-[var(--k-border)]">
+          <SidebarUserMenu user={user} theme={theme} toggleTheme={toggleTheme} context="dashboard" />
+        </div>
+      </aside>
 
       {/* Content */}
       <div className="dashboard-content" data-testid="dashboard-content">
